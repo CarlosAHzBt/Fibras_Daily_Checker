@@ -1,0 +1,27 @@
+# ===== SECRETOS Y CREDENCIALES =====
+api key.txt
+backend/.env
+*.key
+*.pem
+
+# ===== Python =====
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+
+# ===== Node / Extension =====
+extension/node_modules/
+extension/dist/
+
+# ===== OS =====
+.DS_Store
+Thumbs.db
+
+# ===== IDEs =====
+.vscode/
+.idea/
+*.swp
+*.swo

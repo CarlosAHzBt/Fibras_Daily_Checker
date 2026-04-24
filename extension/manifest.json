@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Fibra Analyst MX",
+  "version": "0.1.0",
+  "description": "Análisis diario de FIBRAs mexicanas.",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "128": "128.png"
+  },
+  "permissions": [
+    "storage",
+    "alarms",
+    "notifications",
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "http://localhost:8000/*"
+  ],
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Abrir análisis de FIBRAs"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "options_page": "options.html"
+}
