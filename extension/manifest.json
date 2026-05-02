@@ -4,9 +4,6 @@
   "version": "0.1.0",
   "description": "Análisis diario de FIBRAs mexicanas.",
   "minimum_chrome_version": "116",
-  "icons": {
-    "128": "128.png"
-  },
   "permissions": [
     "storage",
     "alarms",

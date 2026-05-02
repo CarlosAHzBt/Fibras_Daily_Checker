@@ -4,6 +4,7 @@ import { resolve } from 'path';
 import { copyFileSync, mkdirSync } from 'fs';
 
 export default defineConfig({
+  base: './',
   plugins: [
     react(),
     {
@@ -11,7 +12,7 @@ export default defineConfig({
       closeBundle() {
         mkdirSync('dist', { recursive: true });
         copyFileSync('manifest.json', 'dist/manifest.json');
-        copyFileSync('src/global.css', 'dist/global.css');
+        copyFileSync('public/128.png', 'dist/128.png');
       }
     }
   ],

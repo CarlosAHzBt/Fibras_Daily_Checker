@@ -61,7 +61,7 @@ def test_usa_un_fallback_controlado_si_no_hay_configuracion_llm():
         assert item['ticker']
         assert item['headline']
         assert item['thesis_summary']
-        assert item['signal']['action'] in {'accumulate', 'hold', 'trim', 'wait', 'avoid'}
+        assert item['signal']['action'] in {'accumulate', 'hold', 'sell', 'wait', 'avoid'}
         assert 0 <= float(item['signal']['confidence']) <= 1
 
 
@@ -128,7 +128,7 @@ def test_guarda_y_reaplica_preferencias_al_reiniciar():
     [
         ({'price': 90, 'fair_low': 100, 'fair_high': 120, 'score_total': 70, 'opa_active': False}, 'accumulate'),
         ({'price': 105, 'fair_low': 100, 'fair_high': 120, 'score_total': 60, 'opa_active': False}, 'hold'),
-        ({'price': 140, 'fair_low': 100, 'fair_high': 120, 'score_total': 80, 'opa_active': False}, 'trim'),
+        ({'price': 140, 'fair_low': 100, 'fair_high': 120, 'score_total': 80, 'opa_active': False}, 'sell'),
     ],
 )
 def test_asigna_la_categoria_correcta_al_cruzar_umbrales(payload, expected_action):

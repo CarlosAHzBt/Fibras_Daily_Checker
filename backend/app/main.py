@@ -7,26 +7,22 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import datetime
 import yfinance as yf
-import os
-import threading
-import time
+import json
 from concurrent.futures import ThreadPoolExecutor
 from openai import OpenAI
 from app.schemas import FibraAnalysisResponse
+from app.config import settings
 from typing import Any
 
 app = FastAPI(title="Fibra Analyst MX API")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], # Only in development, restrict in prod
+    allow_origins=["*"],  # Only in development, restrict in prod
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-import json
-from app.config import settings
 
 # Estado en memoria para MVP
 SNAPSHOT_STORE: dict[tuple[str, str], dict[str, Any]] = {}
@@ -35,11 +31,15 @@ PREFERENCES_STORE: dict[str, dict[str, Any]] = {}
 ALERT_STATE: dict[tuple[str, str, str], bool] = {}
 NOTIFICATION_LOG: list[dict[str, Any]] = []
 
-# Caché de resultados de IA (ticker -> {data, timestamp})
+# Caché de resultados de IA (ticker -> {data, date})
 AI_CACHE: dict[str, dict[str, Any]] = {}
-AI_PROCESSING: bool = False  # Flag para saber si hay un job de IA en curso
+AI_PROCESSING: bool = False
 
-# Configuración centralizada de FIBRAs
+# ====================================================================
+# CONFIGURACIÓN CENTRALIZADA DE FIBRAs
+# Para agregar una nueva FIBRA, solo agrega una entrada aquí.
+# No se requieren cambios en el frontend ni en el service worker.
+# ====================================================================
 FIBRAS_CONFIG = {
     "DANHOS13": {
         "yf_ticker": "DANHOS13.MX",
@@ -84,6 +84,9 @@ FIBRAS_CONFIG = {
 }
 
 
+# ====================================================================
+# MODELOS DE PETICIÓN
+# ====================================================================
 class WatchlistRequest(BaseModel):
     user_id: str
     ticker: str
@@ -120,6 +123,9 @@ class AllocationRequest(BaseModel):
     allow_cash_buffer_pct: float = 10
 
 
+# ====================================================================
+# FUNCIONES AUXILIARES
+# ====================================================================
 def derive_signal(price: float, fair_low: float, fair_high: float, score_total: int, opa_active: bool) -> str:
     if opa_active:
         return "event-driven"
@@ -127,11 +133,12 @@ def derive_signal(price: float, fair_low: float, fair_high: float, score_total: 
         return "accumulate"
     if fair_low * 0.95 <= price <= fair_high and score_total >= 50:
         return "hold"
-    if price > fair_high * 1.10:
-        return "trim"
+    if price > fair_high:
+        return "sell"
     if score_total < 35:
         return "avoid"
     return "wait"
+
 
 def get_current_price(ticker_symbol: str) -> float:
     try:
@@ -143,10 +150,11 @@ def get_current_price(ticker_symbol: str) -> float:
         print(f"Error fetched {ticker_symbol}: {e}")
     return None
 
+
 def analyze_with_llm(ticker: str, price: float, valuation: dict):
     if not settings.kimi_api_key:
         # Fallback determinista si no hay token
-        action = "accumulate" if price < valuation["fair_value_low"] else "hold"
+        action = "accumulate" if price < valuation["fair_value_low"] else ("sell" if price > valuation["fair_value_high"] else "hold")
         return {
             "headline": f"{ticker} cotiza a {price} MXN. Considera la señal recomendada por algoritmo.",
             "thesis_summary": "Sin explicación por IA (Falta API Key).",
@@ -154,9 +162,8 @@ def analyze_with_llm(ticker: str, price: float, valuation: dict):
             "today_vs_yesterday": {"changed": False, "what_changed": []},
             "confidence": 0.8
         }
-    
+
     try:
-        # Kimi utiliza compatibilidad con la librería de OpenAI, pero apuntando a la URL de Moonshot.
         client = OpenAI(
             api_key=settings.kimi_api_key,
             base_url="https://api.moonshot.ai/v1"
@@ -175,7 +182,7 @@ def analyze_with_llm(ticker: str, price: float, valuation: dict):
         {
           "headline": "Titular corto",
           "thesis_summary": "Resumen breve",
-          "decision": {"action": "accumulate|hold|trim", "rationale": ["razon1"], "risks": ["riesgo1"]},
+          "decision": {"action": "accumulate|hold|sell", "rationale": ["razon1"], "risks": ["riesgo1"]},
           "today_vs_yesterday": {"changed": false, "what_changed": []},
           "confidence": 0.9
         }
@@ -195,10 +202,9 @@ def analyze_with_llm(ticker: str, price: float, valuation: dict):
                 "thinking": {"type": "disabled"}
             }
         )
-        
-        # Como no todos los LLMs soportan Parse mode nativo de Pydantic, usamos JSON parsing manual
+
         content = response.choices[0].message.content
-        
+
         print(f"---> [RESPUESTA] Kimi AI para {ticker} <---")
         print(content)
         print("-" * 50 + "\n")
@@ -215,17 +221,16 @@ def analyze_with_llm(ticker: str, price: float, valuation: dict):
             "confidence": 0.5
         }
 
-@app.get("/")
-def read_root():
-    return {"message": "Welcome to Fibra Analyst MX API"}
 
-
+# ====================================================================
+# ARQUITECTURA DE CARGA PROGRESIVA
+# Fase 1: Precios instantáneos (< 2s)
+# Fase 2: IA asíncrona en background + polling
+# ====================================================================
 def build_fast_analysis() -> list[dict[str, Any]]:
-    """Fase 1: Obtiene precios de Yahoo Finance en paralelo y devuelve datos rápidos con señal determinista.
-    No llama al LLM. Responde en ~1-2 segundos."""
-    # Obtener precios en paralelo usando ThreadPoolExecutor
+    """Fase 1: Obtiene precios de Yahoo Finance en paralelo y devuelve datos rápidos con señal determinista."""
     prices = {}
-    with ThreadPoolExecutor(max_workers=3) as executor:
+    with ThreadPoolExecutor(max_workers=len(FIBRAS_CONFIG)) as executor:
         futures = {}
         for ticker, cfg in FIBRAS_CONFIG.items():
             futures[ticker] = executor.submit(get_current_price, cfg["yf_ticker"])
@@ -237,8 +242,7 @@ def build_fast_analysis() -> list[dict[str, Any]]:
         price = prices[ticker]
         fv_low = cfg["fair_value_low"]
         fv_high = cfg["fair_value_high"]
-        # Señal determinista rápida
-        action = "accumulate" if price < fv_low else ("trim" if price > fv_high * 1.10 else "hold")
+        action = "accumulate" if price < fv_low else ("sell" if price > fv_high else "hold")
 
         analysis.append({
             "ticker": ticker,
@@ -261,11 +265,29 @@ def build_fast_analysis() -> list[dict[str, Any]]:
             },
             "compare_to_yesterday": {"changed": False, "what_changed": []},
             "headline": f"{ticker} cotiza a {price} MXN.",
-            "thesis_summary": None,  # None = IA aún no ha procesado
+            "thesis_summary": None,
             "ai_loading": True,
         })
 
     return analysis
+
+
+def _enrich_with_ai_cache(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Enriquece items con datos de IA cacheados si existen para hoy."""
+    today = datetime.date.today().isoformat()
+    for item in items:
+        cached = AI_CACHE.get(item["ticker"])
+        if cached and cached.get("date") == today:
+            ai = cached["data"]
+            item["signal"]["action"] = ai.get("decision", {}).get("action", item["signal"]["action"])
+            item["signal"]["confidence"] = ai.get("confidence", 0.8)
+            item["signal"]["reasons"] = ai.get("decision", {}).get("rationale", item["signal"]["reasons"])
+            item["signal"]["risks"] = ai.get("decision", {}).get("risks", item["signal"]["risks"])
+            item["headline"] = ai.get("headline", item["headline"])
+            item["thesis_summary"] = ai.get("thesis_summary", "")
+            item["compare_to_yesterday"] = ai.get("today_vs_yesterday", {})
+            item["ai_loading"] = False
+    return items
 
 
 def process_ai_enrichment():
@@ -276,12 +298,10 @@ def process_ai_enrichment():
 
     try:
         for ticker, cfg in FIBRAS_CONFIG.items():
-            # Verificar si ya tenemos resultado de IA para hoy
             cached = AI_CACHE.get(ticker)
             if cached and cached.get("date") == today:
                 continue
 
-            # Obtener precio fresco para el LLM
             price = get_current_price(cfg["yf_ticker"]) or cfg["fallback_price"]
             valuation = {"fair_value_low": cfg["fair_value_low"], "fair_value_high": cfg["fair_value_high"]}
             ai_result = analyze_with_llm(ticker, price, valuation)
@@ -297,48 +317,20 @@ def process_ai_enrichment():
         AI_PROCESSING = False
 
 
-def build_daily_analysis() -> list[dict[str, Any]]:
-    """Función legacy que devuelve análisis completo (precios + IA). Usada por el job."""
-    fast = build_fast_analysis()
-    today = datetime.date.today().isoformat()
-    for item in fast:
-        ticker = item["ticker"]
-        cached = AI_CACHE.get(ticker)
-        if cached and cached.get("date") == today:
-            ai = cached["data"]
-            item["signal"]["action"] = ai.get("decision", {}).get("action", item["signal"]["action"])
-            item["signal"]["confidence"] = ai.get("confidence", 0.8)
-            item["signal"]["reasons"] = ai.get("decision", {}).get("rationale", item["signal"]["reasons"])
-            item["signal"]["risks"] = ai.get("decision", {}).get("risks", item["signal"]["risks"])
-            item["headline"] = ai.get("headline", item["headline"])
-            item["thesis_summary"] = ai.get("thesis_summary", "")
-            item["compare_to_yesterday"] = ai.get("today_vs_yesterday", {})
-            item["ai_loading"] = False
-    return fast
+# ====================================================================
+# ENDPOINTS
+# ====================================================================
+@app.get("/")
+def read_root():
+    return {"message": "Welcome to Fibra Analyst MX API"}
 
 
 @app.get("/api/v1/analysis/daily")
 def get_daily_analysis(background_tasks: BackgroundTasks):
     """Endpoint principal: devuelve precios instantáneos y dispara IA en el fondo."""
     analysis = build_fast_analysis()
-    today = datetime.date.today().isoformat()
+    analysis = _enrich_with_ai_cache(analysis)
 
-    # Enriquecer con IA cacheada si ya existe
-    for item in analysis:
-        ticker = item["ticker"]
-        cached = AI_CACHE.get(ticker)
-        if cached and cached.get("date") == today:
-            ai = cached["data"]
-            item["signal"]["action"] = ai.get("decision", {}).get("action", item["signal"]["action"])
-            item["signal"]["confidence"] = ai.get("confidence", 0.8)
-            item["signal"]["reasons"] = ai.get("decision", {}).get("rationale", item["signal"]["reasons"])
-            item["signal"]["risks"] = ai.get("decision", {}).get("risks", item["signal"]["risks"])
-            item["headline"] = ai.get("headline", item["headline"])
-            item["thesis_summary"] = ai.get("thesis_summary", "")
-            item["compare_to_yesterday"] = ai.get("today_vs_yesterday", {})
-            item["ai_loading"] = False
-
-    # Disparar IA en background si no está ya corriendo
     if not AI_PROCESSING:
         background_tasks.add_task(process_ai_enrichment)
 
@@ -368,7 +360,8 @@ def get_ai_enrichment():
 
 @app.post("/api/v1/jobs/daily-analysis/run")
 def run_daily_analysis_job():
-    analysis = build_daily_analysis()
+    analysis = build_fast_analysis()
+    analysis = _enrich_with_ai_cache(analysis)
     for item in analysis:
         key = (item["analysis_date"], item["ticker"])
         SNAPSHOT_STORE[key] = item
@@ -459,7 +452,7 @@ def get_alerts(user_id: str):
 
 @app.post("/api/v1/analysis/allocation")
 def allocation(body: AllocationRequest):
-    tickers = body.allowed_tickers[: body.max_positions] if body.allowed_tickers else ["DANHOS13", "FUNO11", "FMTY14"]
+    tickers = body.allowed_tickers[: body.max_positions] if body.allowed_tickers else list(FIBRAS_CONFIG.keys())
     if not tickers:
         return {"allocations": [], "cash_buffer_mxn": body.budget_mxn}
 
@@ -471,7 +464,6 @@ def allocation(body: AllocationRequest):
         t = pos.get("ticker")
         q = float(pos.get("quantity", 0))
         if t in weights and q >= 100:
-            # penaliza sobreexposición
             weights[t] = 0.5
 
     total_weight = sum(weights.values())
@@ -490,8 +482,5 @@ def allocation(body: AllocationRequest):
 
 if __name__ == "__main__":
     import uvicorn
-    import sys
-    import os
-    # Asegurar que el directorio `backend` esté en sys.path para poder resolver "app.main"
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True)

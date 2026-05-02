@@ -77,8 +77,8 @@ describe('Sidepanel daily analysis', () => {
 
     render(<App />);
 
-    expect(screen.getByTestId('spinner')).toBeTruthy();
+    expect(screen.getByText('Cargando...')).toBeTruthy();
     expect(await screen.findByText('FMTY14')).toBeTruthy();
-    expect(screen.queryByTestId('spinner')).toBeNull();
+    expect(screen.queryByText('Cargando...')).toBeNull();
   });
 });
